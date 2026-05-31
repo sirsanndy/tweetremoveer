@@ -1,6 +1,6 @@
 # Tweet Archive Manager (`tweetcli`)
 
-A **clean-architecture Go CLI** for managing a Twitter/X tweet archive: load from the standard Twitter data export, query with rich filters, and delete tweets via the Twitter API using an event-driven workflow.
+A **clean-architecture Go CLI** for managing a Twitter/X tweet archive: load from the standard Twitter data export, query with rich filters, and delete tweets via the Twitter API using a robust event-driven workflow.
 
 ---
 
@@ -106,13 +106,13 @@ go build -o ./bin/tweetcli ./cmd/tweetcli
 
 ```bash
 # Twitter ZIP export
-./bin/tweetcli load --file ./twitter-2024-01-01-archive.zip
+./bin/tweetcli load --input ./twitter-2024-01-01-archive.zip
 
 # Extracted tweet.js
-./bin/tweetcli load --file ./data/tweet.js
+./bin/tweetcli load --input ./data/tweet.js
 
 # Plain JSON (e.g., testdata)
-./bin/tweetcli load --file ./testdata/tweets.json
+./bin/tweetcli load --input ./testdata/tweets.json
 ```
 
 ---
@@ -133,62 +133,80 @@ DB_DSN="postgres://..." tweetcli migrate
 
 ```
 Flags:
-  -f, --file string   Path to archive file (ZIP, tweet.js, or tweets.json)
+  -i, --input string    Path to archive file (ZIP, tweet.js, or tweets.json)
+  -o, --output string   Path to save parsed tweets as a JSON file (optional)
 ```
 
 ```bash
-tweetcli load --file ./twitter-archive.zip
+# Load archive into DB
+tweetcli load --input ./twitter-archive.zip
+
+# Load archive into DB and save parsed data to output file
+tweetcli load -i ./twitter-archive.zip -o ./parsed.json
 ```
 
 ---
 
 ### `tweetcli query`
 
-Provide **exactly one** of `--date`, `--text`, or `--year-from`/`--year-to`.
+Provide **exactly one** of `--date`, `--year`, or `--text` (`-t`). Only non-deleted tweets (`deleted_flag = false`) are returned.
 
 ```
 Flags:
-      --date string     Filter by exact date (YYYY-MM-DD)
-      --text string     Filter by text substring (case-insensitive)
-      --year-from int   Start year for range filter
-      --year-to int     End year for range filter (defaults to --year-from)
-      --json            Output results as JSON
+      --date string     Filter by exact date (yyyymmdd, e.g. 20231215)
+      --year int        Filter by calendar year (e.g. 2022)
+  -t, --text string     Filter by text substring (case-insensitive)
+  -o, --output string   Save results to a JSON file
+      --json            Print results as JSON to stdout
 ```
 
 ```bash
-tweetcli query --date 2023-01-08
-tweetcli query --text "golang" --json
-tweetcli query --year-from 2020 --year-to 2022
+tweetcli query --date 20230108
+tweetcli query --year 2022
+tweetcli query -t "golang" --json
+tweetcli query -t "hello" -o results.json
 ```
 
 ---
 
 ### `tweetcli delete`
 
-Triggers the full event-driven deletion workflow.
+Triggers the event-driven deletion workflow. You can specify exact IDs or query filters to search matching database records to delete.
 
 ```
 Flags:
       --id stringArray   Tweet ID to delete (repeatable)
+      --year int         Delete all tweets from this year (e.g. 2022)
+      --date string      Delete all tweets from this date (yyyymmdd, e.g. 20221215)
+  -t, --text string      Delete tweets matching text substring
+  -q, --query string     Retrieve tweets by this text query from DB for deletion
 ```
 
 ```bash
+# Delete specific IDs
 tweetcli delete --id 1612345678901234001
 tweetcli delete --id 111 --id 222 --id 333
+
+# Delete by filters or text query (retrieves matches from DB and deletes them sequentially)
+tweetcli delete --year 2022
+tweetcli delete --date 20221215
+tweetcli delete -t "bad text"
+tweetcli delete -q "golang"
 ```
 
-**Deletion Workflow:**
+**Deletion Workflow (per retrieved tweet, executed sequentially in a loop):**
 
 ```
-CLI → publish tweet:delete
-        ↓
-  [delete subscriber]
-    ↓ Twitter API DELETE /2/tweets/{id}
-    ↓ success → publish tweet:update
-    ↓ failure → insert audit_log
-        ↓
-  [update subscriber]
-    → UPDATE tweets SET deleted_flag = true
+For each matching tweet ID:
+  CLI → publish event to "tweet:delete" channel
+          ↓
+    [delete subscriber]
+      ↓ Call Twitter API DELETE /2/tweets/{id}
+      ↓ success → publish event to "tweet:update" channel
+      ↓ failure → insert audit_log with error details
+          ↓
+    [update subscriber]
+      → UPDATE tweets SET deleted_flag = true
 ```
 
 ---
@@ -203,6 +221,8 @@ CLI → publish tweet:delete
 | `VAULT_TOKEN` | _(required for delete)_ | Vault auth token |
 | `VAULT_SECRET_PATH` | `secret/twitter` | KV v2 secret path (mount/key) |
 | `LOG_LEVEL` | `info` | Log level: `debug\|info\|warn\|error` |
+| `LOG_DIR` | `logs` | Directory for rotating daily log files |
+| `LOG_PREFIX` | `tweetcli` | Prefix for rotating daily log filenames |
 
 ---
 
@@ -229,7 +249,7 @@ CLI → publish tweet:delete
 | `id` | `UUID PK` | Auto-generated UUID |
 | `tweet_id` | `TEXT` | Related tweet ID |
 | `created_date` | `TIMESTAMPTZ` | When the event occurred |
-| `action` | `TEXT` | `DELETE_TWEET` or `UPDATE_DELETED_FLAG` |
+| `action` | `TEXT` | Execution checkpoint/action (e.g. `delete`, `update_deleted_flag`) |
 | `error_code` | `TEXT` | API error code (nullable) |
 | `error_message` | `TEXT` | Full error description (nullable) |
 
