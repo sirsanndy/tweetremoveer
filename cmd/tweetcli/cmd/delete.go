@@ -22,6 +22,7 @@ var (
 	deleteYear     int
 	deleteDate     string
 	deleteText     string
+	deleteQuery    string
 )
 
 var deleteCmd = &cobra.Command{
@@ -57,11 +58,11 @@ Examples:
 		ctx := logger.WithTraceID(cmd.Context(), traceID)
 		log := logger.WithTrace(ctx, globalLog)
 
-		hasFilter := deleteYear != 0 || deleteDate != "" || deleteText != ""
+		hasFilter := deleteYear != 0 || deleteDate != "" || deleteText != "" || deleteQuery != ""
 		hasIDs := len(deleteTweetIDs) > 0
 
 		if !hasFilter && !hasIDs {
-			return fmt.Errorf("provide at least one of: --id, --year, --date, --text (-t)")
+			return fmt.Errorf("provide at least one of: --id, --year, --date, --text (-t), --query (-q)")
 		}
 
 		log.Info("delete command started",
@@ -69,6 +70,7 @@ Examples:
 			zap.Int("year_filter", deleteYear),
 			zap.String("date_filter", deleteDate),
 			zap.String("text_filter", deleteText),
+			zap.String("query_filter", deleteQuery),
 		)
 
 		if globalCfg.DatabaseDSN == "" {
@@ -119,6 +121,14 @@ Examples:
 			case deleteText != "":
 				log.Info("querying tweets by text filter", zap.String("text", deleteText))
 				tweets, err := qUC.ByText(ctx, deleteText)
+				filterErr = err
+				for _, t := range tweets {
+					filteredIDs = append(filteredIDs, t.TweetID)
+				}
+
+			case deleteQuery != "":
+				log.Info("querying tweets by query filter", zap.String("query", deleteQuery))
+				tweets, err := qUC.ByText(ctx, deleteQuery)
 				filterErr = err
 				for _, t := range tweets {
 					filteredIDs = append(filteredIDs, t.TweetID)
@@ -180,10 +190,19 @@ Examples:
 
 		fmt.Printf("Starting deletion workflow for %d tweet(s)...\n\n", len(finalTweetIDs))
 
-		results, err := deleteUC.Execute(ctx, finalTweetIDs)
-		if err != nil {
-			log.Error("delete workflow error", zap.Error(err))
-			return fmt.Errorf("deletion workflow: %w", err)
+		var results []deletionuc.DeletionResult
+		for _, id := range finalTweetIDs {
+			log.Info("initiating deletion for tweet", zap.String("tweet_id", id))
+			res, err := deleteUC.Execute(ctx, []string{id})
+			if err != nil {
+				log.Error("deletion workflow failed for tweet", zap.String("tweet_id", id), zap.Error(err))
+				results = append(results, deletionuc.DeletionResult{
+					TweetID: id,
+					Err:     err,
+				})
+				continue
+			}
+			results = append(results, res...)
 		}
 
 		fmt.Println("─────────────────────────────────────────────")
@@ -220,4 +239,5 @@ func init() {
 	deleteCmd.Flags().IntVar(&deleteYear, "year", 0, "Delete tweets from this year (e.g. 2022)")
 	deleteCmd.Flags().StringVar(&deleteDate, "date", "", "Delete tweets from this date (yyyymmdd, e.g. 20221215)")
 	deleteCmd.Flags().StringVarP(&deleteText, "text", "t", "", "Delete tweets matching text substring")
+	deleteCmd.Flags().StringVarP(&deleteQuery, "query", "q", "", "Retrieve tweets by this text query from DB for deletion")
 }
